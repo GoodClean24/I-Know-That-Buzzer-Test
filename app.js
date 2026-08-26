@@ -2,12 +2,13 @@
 (() => {
   'use strict';
 
-  const BUILD = 'BUZZER A3';
+  const BUILD = 'BUZZER A4';
   const Q = window.IKT_QUESTIONS;
   const FIREBASE_CONFIG = window.IKT_FIREBASE_CONFIG || {};
   const params = new URLSearchParams(location.search);
   const VIEW = params.get('view') === 'tv' ? 'tv' : (params.get('view') === 'player' ? 'player' : 'host');
-  const REQUESTED_CODE = (params.get('code') || '').toUpperCase();
+  const TEST_CODE = 'BUZZ';
+  const REQUESTED_CODE = (params.get('code') || (VIEW==='player' ? TEST_CODE : '')).toUpperCase();
   const app = document.getElementById('app');
 
   const MODES = {
@@ -64,6 +65,7 @@
     gameDoc(code){ return this.db.collection('iktGameStates').doc(code); }
     displayDoc(code){ return this.db.collection('iktDisplays').doc(code); }
     buzzerDoc(code){ return this.db.collection('iktBuzzerRooms').doc(code); }
+    clockDoc(code,playerId){ return this.db.collection('iktBuzzerClockSync').doc(`${code}_${playerId}`); }
 
     async save(code,state){
       if(!this.enabled) throw new Error('Firebase is not enabled.');
@@ -177,7 +179,65 @@
         const room=snap.data()||{};
         const eliminated=[...(room.eliminatedIds||[])];
         if(!eliminated.includes(playerId)) eliminated.push(playerId);
-        tx.update(ref,{eliminatedIds:eliminated,updatedAtMs:Date.now(),build:BUILD});
+
+        const queue=[...(room.queue||[])];
+        const next=queue.find(x=>!eliminated.includes(x.id))||null;
+
+        tx.update(ref,{
+          eliminatedIds:eliminated,
+          settled:Boolean(next),
+          winnerId:next?.id||'',
+          updatedAtMs:Date.now(),
+          build:BUILD
+        });
+      });
+    }
+
+    async clockPing(code,playerId,seq){
+      if(!this.enabled) throw new Error('Firebase is not enabled.');
+      const ref=this.clockDoc(code,playerId);
+      const t0=Date.now();
+
+      await ref.set({
+        code,
+        playerId,
+        seq,
+        serverAt:firebase.firestore.FieldValue.serverTimestamp(),
+        build:BUILD
+      },{merge:true});
+
+      // Time immediately after Firebase acknowledges the write.
+      const ackMs=Date.now();
+      const snap=await ref.get({source:'server'});
+      const serverAt=snap.data()?.serverAt;
+      if(!serverAt?.toMillis) throw new Error('Server clock sync failed.');
+
+      const serverMs=serverAt.toMillis();
+      const rttMs=ackMs-t0;
+      // Server commit occurred somewhere within the request/ack window.
+      // Midpoint is our best estimate; lowest-RTT sample is used by the phone.
+      const offsetMs=serverMs-((t0+ackMs)/2);
+      return {offsetMs,rttMs,serverMs};
+    }
+
+    async finalizeBuzz(code,questionKey){
+      if(!this.enabled || !code) return;
+      await this.db.runTransaction(async tx=>{
+        const ref=this.buzzerDoc(code);
+        const snap=await tx.get(ref);
+        if(!snap.exists) return;
+        const room=snap.data()||{};
+        if(room.questionKey!==questionKey || room.closed || !room.open) return;
+
+        const eliminated=new Set(room.eliminatedIds||[]);
+        const winner=(room.queue||[]).find(x=>!eliminated.has(x.id))||null;
+        tx.update(ref,{
+          settled:Boolean(winner),
+          winnerId:winner?.id||'',
+          settledAt:firebase.firestore.FieldValue.serverTimestamp(),
+          updatedAtMs:Date.now(),
+          build:BUILD
+        });
       });
     }
 
@@ -189,16 +249,47 @@
         if(!snap.exists) throw new Error('The buzzer round is not ready yet.');
         const room=snap.data()||{};
         const t=Date.now();
-        // Fairness rule: phones do NOT decide when 5 seconds has elapsed.
-        // Only the shared Firestore room can open the buzzer.
+
         if(!room.open || room.closed) throw new Error('Buzzers are closed.');
         if((room.eliminatedIds||[]).includes(contestant.id)) throw new Error('You are out for this question.');
+
         const queue=[...(room.queue||[])];
         const existing=queue.find(x=>x.id===contestant.id);
         if(existing) return existing;
-        const entry={id:contestant.id,name:contestant.name,order:queue.length+1,atMs:t};
+
+        const arrivalSeq=Number(room.nextArrivalSeq||1);
+        const tapServerMs=Number(contestant.tapServerMs);
+        if(!Number.isFinite(tapServerMs)) throw new Error('Buzzer clock is not synchronized.');
+
+        const entry={
+          id:contestant.id,
+          name:contestant.name,
+          tapServerMs,
+          clockRttMs:Number(contestant.clockRttMs||0),
+          arrivalSeq,
+          order:0
+        };
         queue.push(entry);
-        tx.update(ref,{queue,updatedAtMs:t,build:BUILD});
+
+        // Meaningful tap-time differences win.
+        // If taps are within 20ms, treat them as effectively simultaneous and
+        // use Firebase arrival order as the tie-breaker.
+        queue.sort((a,b)=>{
+          const dt=Number(a.tapServerMs||0)-Number(b.tapServerMs||0);
+          if(Math.abs(dt)>20) return dt;
+          return Number(a.arrivalSeq||999999)-Number(b.arrivalSeq||999999);
+        });
+        queue.forEach((x,i)=>x.order=i+1);
+
+        tx.update(ref,{
+          queue,
+          nextArrivalSeq:arrivalSeq+1,
+          settled:false,
+          winnerId:'',
+          raceRevision:Number(room.raceRevision||0)+1,
+          updatedAtMs:t,
+          build:BUILD
+        });
         return entry;
       });
     }
@@ -247,14 +338,20 @@
   let playerGameState=null;
   let playerBuzzerRoom=null;
   let playerBuzzBusy=false;
+  let playerClockSync=null;
+  let playerClockSyncBusy=false;
+  let playerClockRefreshTimer=null;
   let hostBuzzerOpenTimer=null;
+  let hostBuzzSettleTimer=null;
+  let hostBuzzSettleRevision=-1;
 
   const buzzerQuestionKey=s=>`${s?.questionIndex??0}:${s?.currentQuestion?.id||'none'}`;
 
   function buzzerActiveEntry(room){
-    if(!room) return null;
+    if(!room?.settled || !room?.winnerId) return null;
     const out=new Set(room.eliminatedIds||[]);
-    return (room.queue||[]).find(x=>!out.has(x.id))||null;
+    if(out.has(room.winnerId)) return null;
+    return (room.queue||[]).find(x=>x.id===room.winnerId)||null;
   }
 
   function buzzerQueueHtml(room,compact=false){
@@ -276,6 +373,27 @@
     </div>`;
   }
 
+  function scheduleBuzzSettlement(room){
+    if(!room?.open || room.closed || room.settled || !(room.queue||[]).length) return;
+
+    const revision=Number(room.raceRevision||0);
+    if(revision===hostBuzzSettleRevision && hostBuzzSettleTimer) return;
+
+    if(hostBuzzSettleTimer) clearTimeout(hostBuzzSettleTimer);
+    hostBuzzSettleRevision=revision;
+
+    // Give slower network paths a brief chance to deliver an earlier physical
+    // tap before the Host declares a winner.
+    hostBuzzSettleTimer=setTimeout(async()=>{
+      hostBuzzSettleTimer=null;
+      try{
+        await cloud.finalizeBuzz(state.code,room.questionKey);
+      }catch(err){
+        console.error('Buzz settlement failed',err);
+      }
+    },700);
+  }
+
   function ensureHostBuzzerSubscription(){
     if(VIEW!=='host'||!cloud.enabled||!state.code) return;
     if(hostBuzzerCode===state.code&&hostBuzzerUnsub) return;
@@ -283,6 +401,7 @@
     hostBuzzerCode=state.code;
     hostBuzzerUnsub=cloud.subscribeBuzzer(state.code,room=>{
       buzzerRoom=room;
+      scheduleBuzzSettlement(room);
       renderHost();
       if(tvPreviewOpen) renderTVPreview();
     });
@@ -300,6 +419,11 @@
       clearTimeout(hostBuzzerOpenTimer);
       hostBuzzerOpenTimer=null;
     }
+    if(hostBuzzSettleTimer){
+      clearTimeout(hostBuzzSettleTimer);
+      hostBuzzSettleTimer=null;
+    }
+    hostBuzzSettleRevision=-1;
 
     const questionKey=buzzerQuestionKey(state);
     const room={
@@ -310,7 +434,11 @@
       open:false,
       closed:false,
       queue:[],
-      eliminatedIds:[]
+      eliminatedIds:[],
+      settled:false,
+      winnerId:'',
+      raceRevision:0,
+      nextArrivalSeq:1
     };
 
     buzzerRoom=room;
@@ -331,6 +459,10 @@
     if(hostBuzzerOpenTimer){
       clearTimeout(hostBuzzerOpenTimer);
       hostBuzzerOpenTimer=null;
+    }
+    if(hostBuzzSettleTimer){
+      clearTimeout(hostBuzzSettleTimer);
+      hostBuzzSettleTimer=null;
     }
     if(!cloud.enabled||!state.code) return;
     await cloud.closeBuzzer(state.code);
@@ -395,7 +527,7 @@
   function setMode(mode){
     snapshotForUndo();
     state = initialState();
-    state.code = code4();
+    state.code = TEST_CODE;
     state.mode = mode;
     state.phase='players';
     if(mode==='showdown'){
@@ -1120,7 +1252,7 @@
   }
   function playerLandingUrl(){
     const base=location.href.split('?')[0].split('#')[0];
-    return `${base}?view=player`;
+    return `${base}?view=player&code=${TEST_CODE}`;
   }
 
   async function copyTextSafe(text,button){
@@ -1167,14 +1299,14 @@
           <div class="buzzer-step-label">ON EACH PLAYER PHONE</div>
           <div class="buzzer-step">1. Open the Player Buzzer Page</div>
           <div class="player-url-box" id="playerLandingText">${esc(landing)}</div>
-          <div class="buzzer-step">2. Enter game code <b>${state.code}</b></div>
-          <div class="buzzer-step">3. Choose your name</div>
+          <div class="buzzer-step">2. It automatically connects to code <b>${TEST_CODE}</b></div>
+          <div class="buzzer-step">3. Choose your name and let the buzzer sync</div>
 
           <div class="connect-copy-row buzzer-copy-row">
             <button class="secondary" id="openPlayerBuzzer">OPEN PLAYER BUZZER</button>
             <button class="secondary" id="copyPlayerLanding">COPY PLAYER PAGE</button>
           </div>
-          <div class="buzzer-link-note">If Copy does nothing, click the URL above and copy it manually. The same Player Buzzer Page works for every test game.</div>
+          <div class="buzzer-link-note">Test code is permanently <b>BUZZ</b>. Future buzzer builds will keep this same code and same player URL.</div>
         </div>
 
         <div class="buzzer-test-ready">
@@ -1254,7 +1386,7 @@
             <div><div class="private-label">LIVE BUZZ QUEUE</div>
             <div class="host-buzzer-status">${
               buzzerRoom?.open
-                ? 'BUZZERS OPEN'
+                ? ((buzzerRoom?.queue||[]).length && !buzzerRoom?.settled ? 'CHECKING BUZZ ORDER…' : 'BUZZERS OPEN')
                 : (buzzerRoom?.armed && !buzzerRoom?.closed ? 'READING WINDOW · SHARED LOCK' : 'BUZZERS CLOSED')
             }</div></div>
             <button class="secondary tiny-btn" id="resetBuzzers">RESET BUZZERS</button>
@@ -2353,11 +2485,44 @@
     return (playerGameState?.players||[]).find(x=>x.id===id)||null;
   }
 
+  async function syncPlayerClock(){
+    const me=playerContestant();
+    if(!me || !cloud.enabled || playerClockSyncBusy) return;
+    playerClockSyncBusy=true;
+    renderPlayer();
+
+    try{
+      const samples=[];
+      // Several samples let us reject a bad/high-latency ping.
+      for(let i=0;i<5;i++){
+        samples.push(await cloud.clockPing(REQUESTED_CODE,me.id,i+1));
+      }
+      samples.sort((a,b)=>a.rttMs-b.rttMs);
+      const best=samples[0];
+      playerClockSync={
+        offsetMs:best.offsetMs,
+        rttMs:best.rttMs,
+        syncedAtMs:Date.now()
+      };
+    }catch(err){
+      console.error('Player clock sync failed',err);
+      playerClockSync=null;
+    }finally{
+      playerClockSyncBusy=false;
+      renderPlayer();
+    }
+  }
+
+  function ensurePlayerClock(){
+    if(!playerContestant()) return;
+    const age=Date.now()-Number(playerClockSync?.syncedAtMs||0);
+    if(!playerClockSync || age>120000) syncPlayerClock();
+  }
+
   function playerJoinHtml(){
     if(!REQUESTED_CODE){
       return `<div class="player-shell"><div class="player-join-card"><img src="assets/compact_logo.png" class="player-logo">
-        <div class="player-kicker">PLAYER BUZZER</div><h1>ENTER GAME CODE</h1><p>Use the 4-character code shown on the Host screen.</p>
-        <div class="player-code-entry"><input id="playerCodeInput" maxlength="4" placeholder="ABCD"><button data-action="join-code">JOIN</button></div>
+        <div class="player-kicker">PLAYER BUZZER</div><h1>CONNECTING TO ${TEST_CODE}…</h1>
       </div></div>`;
     }
     if(!playerGameState) return `<div class="player-shell"><div class="player-join-card"><h1>CONNECTING…</h1><p>GAME ${esc(REQUESTED_CODE)}</p></div></div>`;
@@ -2383,12 +2548,45 @@
     const current=buzzerActiveEntry(room);
 
     let status='WAITING FOR THE NEXT QUESTION',sub='Keep this page open.',label='WAITING',klass='waiting',disabled=true;
-    if(playerGameState?.phase==='instructions'){status='GET READY';sub='The Host is about to start.';}
-    else if(playerGameState?.phase==='special'){status='SPECIAL ROUND';sub='Buzzers are paused during Specials in A1.';}
-    else if(active&&eliminated){status='WRONG · −1';sub='You are out for this question.';label='OUT';klass='out';}
-    else if(active&&myEntry){
-      if(current?.id===me.id){status="YOU'RE UP!";sub='Answer now.';label='BUZZED!';klass='first';}
-      else {status=`YOU'RE #${myEntry.order} IN LINE`;sub='Wait for the Host.';label='IN QUEUE';klass='queued';}
+
+    if(playerClockSyncBusy){
+      status='SYNCING BUZZER';
+      sub='Calibrating this phone to Firebase server time…';
+      label='SYNCING';
+      klass='locked';
+    }else if(!playerClockSync){
+      status='BUZZER NOT SYNCED';
+      sub='Tap SYNC BUZZER before playing.';
+      label='SYNC FIRST';
+      klass='locked';
+    }else if(playerGameState?.phase==='instructions'){
+      status='GET READY';
+      sub=`Clock synced · ${Math.round(playerClockSync.rttMs)}ms connection`;
+    }else if(playerGameState?.phase==='special'){
+      status='SPECIAL ROUND';
+      sub='Buzzers are paused during Specials in A4.';
+    }else if(active&&eliminated){
+      status='WRONG · −1';
+      sub='You are out for this question.';
+      label='OUT';
+      klass='out';
+    }else if(active&&myEntry){
+      if(!room?.settled){
+        status='BUZZ RECEIVED';
+        sub='Checking the race order…';
+        label='CHECKING…';
+        klass='queued';
+      }else if(current?.id===me.id){
+        status="YOU'RE UP!";
+        sub='Answer now.';
+        label='BUZZED!';
+        klass='first';
+      }else{
+        status=`YOU'RE #${myEntry.order} IN LINE`;
+        sub='Wait for the Host.';
+        label='IN QUEUE';
+        klass='queued';
+      }
     }else if(active&&!room?.open){
       status='READ THE QUESTION';
       sub='WAIT FOR GO — Firebase will release everyone together.';
@@ -2396,17 +2594,20 @@
       klass='locked';
     }else if(active&&room?.open){
       status='GO!';
-      sub='BUZZERS OPEN';
+      sub=`BUZZERS OPEN · sync ${Math.round(playerClockSync.rttMs)}ms`;
       label='BUZZ!';
       klass='live';
       disabled=false;
+    }else if(playerGameState?.phase==='final'){
+      status='GAME OVER';
+      sub='Nice work.';
     }
-    else if(playerGameState?.phase==='final'){status='GAME OVER';sub='Nice work.';}
 
     return `<div class="player-shell"><div class="player-topbar"><div>GAME <b>${esc(REQUESTED_CODE)}</b></div><button data-action="change-player">CHANGE PLAYER</button></div>
       <main class="player-buzzer-main"><img src="assets/compact_logo.png" class="player-logo small"><div class="player-name-label">${esc(me.name)}</div>
       <div class="player-buzz-status">${esc(status)}</div><div class="player-buzz-sub">${esc(sub)}</div>
       <button class="giant-buzzer ${klass}" data-action="buzz" ${disabled||playerBuzzBusy?'disabled':''}>${esc(playerBuzzBusy?'SENDING…':label)}</button>
+      <button class="player-sync-btn" data-action="sync-clock" ${playerClockSyncBusy?'disabled':''}>${playerClockSyncBusy?'SYNCING…':'SYNC BUZZER'}</button>
       <div class="player-footnote">The question stays on the TV. Your phone is only the buzzer.</div></main></div>`;
   }
 
@@ -2415,22 +2616,53 @@
   function renderPlayerRoute(){
     if(!cloud.enabled){app.innerHTML=`<div class="player-shell"><div class="player-join-card"><h1>FIREBASE REQUIRED</h1></div></div>`;return;}
     if(!REQUESTED_CODE){renderPlayer();return;}
-    cloud.subscribeGame(REQUESTED_CODE,s=>{playerGameState=s;renderPlayer();});
-    cloud.subscribeBuzzer(REQUESTED_CODE,r=>{playerBuzzerRoom=r;renderPlayer();});
+    cloud.subscribeGame(REQUESTED_CODE,s=>{
+      playerGameState=s;
+      renderPlayer();
+      ensurePlayerClock();
+    });
+    cloud.subscribeBuzzer(REQUESTED_CODE,r=>{
+      playerBuzzerRoom=r;
+      renderPlayer();
+      ensurePlayerClock();
+    });
+
+    if(playerClockRefreshTimer) clearInterval(playerClockRefreshTimer);
+    playerClockRefreshTimer=setInterval(()=>ensurePlayerClock(),30000);
     renderPlayer();
   }
 
   async function playerDoBuzz(){
+    // Capture the physical tap BEFORE re-rendering or doing any network work.
+    const tapLocalMs=Date.now();
+
     if(playerBuzzBusy) return;
     const me=playerContestant();
     if(!me) return;
-    playerBuzzBusy=true;renderPlayer();
-    try{await cloud.buzz(REQUESTED_CODE,{id:me.id,name:me.name});}
-    catch(err){
+    if(!playerClockSync){
+      await syncPlayerClock();
+      return;
+    }
+
+    const tapServerMs=tapLocalMs+Number(playerClockSync.offsetMs||0);
+
+    playerBuzzBusy=true;
+    renderPlayer();
+    try{
+      await cloud.buzz(REQUESTED_CODE,{
+        id:me.id,
+        name:me.name,
+        tapServerMs,
+        clockRttMs:playerClockSync.rttMs
+      });
+    }catch(err){
       const msg=String(err?.message||err);
       console.warn('Buzz rejected',err);
       if(!/closed|out for/i.test(msg)) alert(msg);
-    }finally{playerBuzzBusy=false;renderPlayer();}
+    }finally{
+      playerBuzzBusy=false;
+      renderPlayer();
+    }
   }
 
 
@@ -2455,6 +2687,7 @@
       if(action==='select-player'){savePlayerStoredId(REQUESTED_CODE,t.dataset.playerId);renderPlayer();}
       else if(action==='change-player'){clearPlayerStoredId(REQUESTED_CODE);renderPlayer();}
       else if(action==='buzz'){playerDoBuzz();}
+      else if(action==='sync-clock'){syncPlayerClock();}
       else if(action==='join-code'){
         const code=(document.getElementById('playerCodeInput')?.value||'').trim().toUpperCase();
         if(code.length===4) location.href=`${location.pathname}?view=player&code=${encodeURIComponent(code)}`;

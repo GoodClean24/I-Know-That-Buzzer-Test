@@ -476,3 +476,34 @@ countdown at different times.
 - Moving on / passing cancels any pending unlock timer.
 
 This removes device-clock differences from the competition.
+
+
+# BUZZER A4 — Fair Race Timing
+
+A4 fixes the remaining race problem where the same low-latency phone could win
+even when another phone was physically tapped first.
+
+## Permanent test code
+All buzzer test builds now use:
+
+`BUZZ`
+
+The Player Buzzer URL also permanently includes code BUZZ.
+
+## Fairness model
+- Each phone takes 5 Firebase server-clock calibration samples.
+- The lowest-round-trip sample is used to estimate that phone's clock offset.
+- Physical tap time is captured before rendering/network work.
+- The tap is converted into estimated Firebase server time.
+- Buzz queue is sorted by calibrated tap time, not request-arrival order.
+- Taps within 20ms are treated as effectively simultaneous and Firebase arrival
+  order breaks the tie.
+- Host waits 700ms after buzz traffic before finalizing the first player.
+- A later-arriving request can therefore move ahead if its physical tap was
+  actually earlier.
+- Phones show BUZZ RECEIVED / CHECKING ORDER until the Host finalizes the race.
+- The Host cannot score a player until the race is settled.
+
+This is designed for family Wi-Fi testing; it materially removes persistent
+device/network advantage. Extremely close taps can still be within measurement
+uncertainty, which is why the 20ms tie band exists.

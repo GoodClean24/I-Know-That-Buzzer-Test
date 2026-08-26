@@ -16,5 +16,9 @@ service cloud.firestore {
     match /iktBuzzerRooms/{gameCode} {
       allow read, create, update, delete: if true;
     }
+
+    match /iktBuzzerClockSync/{syncId} {
+      allow read, create, update, delete: if true;
+    }
   }
 }
