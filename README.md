@@ -453,3 +453,26 @@ Flow:
 
 The Player Buzzer Page URL is shown as selectable text, so testing no longer
 depends on browser clipboard permissions.
+
+
+# BUZZER A3 — Shared Firebase Unlock
+
+A3 fixes the fairness problem where two phones could finish the five-second
+countdown at different times.
+
+## What changed
+
+- Phone clocks no longer control buzzer availability.
+- There is no per-phone numerical countdown.
+- Every question creates a Firestore buzzer room in a LOCKED state.
+- The Host waits five seconds once.
+- The Host then sends one Firestore `open:true` update.
+- Phones remain on `READ THE QUESTION · WAIT FOR GO` until they receive that
+  shared Firebase unlock.
+- The BUZZ transaction itself also checks the Firestore `open` flag, so a phone
+  cannot submit an early buzz even if its UI misbehaves.
+- Old delayed timers are guarded by `questionKey` and cannot unlock a newer
+  question.
+- Moving on / passing cancels any pending unlock timer.
+
+This removes device-clock differences from the competition.

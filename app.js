@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const BUILD = 'BUZZER A2';
+  const BUILD = 'BUZZER A3';
   const Q = window.IKT_QUESTIONS;
   const FIREBASE_CONFIG = window.IKT_FIREBASE_CONFIG || {};
   const params = new URLSearchParams(location.search);
@@ -138,9 +138,34 @@
       await this.buzzerDoc(code).set({...deepClone(room),updatedAtMs:Date.now(),build:BUILD});
     }
 
+    async openBuzzer(code,questionKey){
+      if(!this.enabled || !code) return;
+      await this.db.runTransaction(async tx=>{
+        const ref=this.buzzerDoc(code);
+        const snap=await tx.get(ref);
+        if(!snap.exists) return;
+        const room=snap.data()||{};
+        // Never let an old timer unlock a newer question.
+        if(room.questionKey!==questionKey || room.closed) return;
+        tx.update(ref,{
+          armed:true,
+          open:true,
+          openedAtServer:firebase.firestore.FieldValue.serverTimestamp(),
+          updatedAtMs:Date.now(),
+          build:BUILD
+        });
+      });
+    }
+
     async closeBuzzer(code){
       if(!this.enabled || !code) return;
-      await this.buzzerDoc(code).set({open:false,closed:true,updatedAtMs:Date.now(),build:BUILD},{merge:true});
+      await this.buzzerDoc(code).set({
+        armed:false,
+        open:false,
+        closed:true,
+        updatedAtMs:Date.now(),
+        build:BUILD
+      },{merge:true});
     }
 
     async eliminateBuzzer(code,playerId){
@@ -164,8 +189,9 @@
         if(!snap.exists) throw new Error('The buzzer round is not ready yet.');
         const room=snap.data()||{};
         const t=Date.now();
+        // Fairness rule: phones do NOT decide when 5 seconds has elapsed.
+        // Only the shared Firestore room can open the buzzer.
         if(!room.open || room.closed) throw new Error('Buzzers are closed.');
-        if(t<Number(room.openAtMs||0)) throw new Error('Wait until the buzzer unlocks.');
         if((room.eliminatedIds||[]).includes(contestant.id)) throw new Error('You are out for this question.');
         const queue=[...(room.queue||[])];
         const existing=queue.find(x=>x.id===contestant.id);
@@ -220,8 +246,8 @@
   let tvBuzzerRoom=null;
   let playerGameState=null;
   let playerBuzzerRoom=null;
-  let playerTickHandle=null;
   let playerBuzzBusy=false;
+  let hostBuzzerOpenTimer=null;
 
   const buzzerQuestionKey=s=>`${s?.questionIndex??0}:${s?.currentQuestion?.id||'none'}`;
 
@@ -235,7 +261,12 @@
     const queue=room?.queue||[];
     const out=new Set(room?.eliminatedIds||[]);
     const current=buzzerActiveEntry(room);
-    if(!queue.length) return `<div class="buzz-empty">${room?.open?'WAITING FOR THE FIRST BUZZ…':'BUZZERS CLOSED'}</div>`;
+    if(!queue.length){
+      const msg=room?.open
+        ? 'WAITING FOR THE FIRST BUZZ…'
+        : (room?.armed && !room?.closed ? 'READ THE QUESTION · WAIT FOR GO' : 'BUZZERS CLOSED');
+      return `<div class="buzz-empty">${msg}</div>`;
+    }
     return `<div class="buzz-queue-list ${compact?'compact':''}">
       ${queue.map((x,i)=>`<div class="buzz-row ${out.has(x.id)?'out':current?.id===x.id?'current':''}">
         <span class="buzz-place">${i+1}</span>
@@ -258,22 +289,49 @@
   }
 
   async function resetBuzzerForQuestion(){
-    // A1 proves the individual buzzer loop first. Family Showdown comes next.
+    // A3 fairness model:
+    // 1) Firebase room is created LOCKED.
+    // 2) Only the Host schedules the five-second wait.
+    // 3) One Firestore update opens every phone. Phone clocks are irrelevant.
     if(state.mode==='showdown') return;
     if(!cloud.enabled||!state.code||state.phase!=='question'||!state.currentQuestion) return;
+
+    if(hostBuzzerOpenTimer){
+      clearTimeout(hostBuzzerOpenTimer);
+      hostBuzzerOpenTimer=null;
+    }
+
+    const questionKey=buzzerQuestionKey(state);
     const room={
-      questionKey:buzzerQuestionKey(state),
+      questionKey,
       questionIndex:state.questionIndex,
       questionId:state.currentQuestion.id,
-      open:true,closed:false,
-      openAtMs:Date.now()+5000,
-      queue:[],eliminatedIds:[]
+      armed:true,
+      open:false,
+      closed:false,
+      queue:[],
+      eliminatedIds:[]
     };
+
     buzzerRoom=room;
     await cloud.resetBuzzer(state.code,room);
+
+    hostBuzzerOpenTimer=setTimeout(async()=>{
+      try{
+        await cloud.openBuzzer(state.code,questionKey);
+      }catch(err){
+        console.error('Shared buzzer unlock failed',err);
+      }finally{
+        hostBuzzerOpenTimer=null;
+      }
+    },5000);
   }
 
   async function closeBuzzerRound(){
+    if(hostBuzzerOpenTimer){
+      clearTimeout(hostBuzzerOpenTimer);
+      hostBuzzerOpenTimer=null;
+    }
     if(!cloud.enabled||!state.code) return;
     await cloud.closeBuzzer(state.code);
   }
@@ -1194,7 +1252,11 @@
         ${state.mode!=='showdown'?`<section class="host-buzzer-panel">
           <div class="host-buzzer-head">
             <div><div class="private-label">LIVE BUZZ QUEUE</div>
-            <div class="host-buzzer-status">${buzzerRoom?.open?(Date.now()<Number(buzzerRoom.openAtMs||0)?'READING WINDOW · BUZZERS LOCKED':'BUZZERS OPEN'):'BUZZERS CLOSED'}</div></div>
+            <div class="host-buzzer-status">${
+              buzzerRoom?.open
+                ? 'BUZZERS OPEN'
+                : (buzzerRoom?.armed && !buzzerRoom?.closed ? 'READING WINDOW · SHARED LOCK' : 'BUZZERS CLOSED')
+            }</div></div>
             <button class="secondary tiny-btn" id="resetBuzzers">RESET BUZZERS</button>
           </div>
           ${buzzerQueueHtml(buzzerRoom)}
@@ -2313,8 +2375,9 @@
     if(!me) return playerJoinHtml();
     const room=playerBuzzerRoom;
     const same=room?.questionKey===buzzerQuestionKey(playerGameState);
-    const active=playerGameState?.phase==='question'&&same&&room?.open&&!room?.closed;
-    const remaining=Math.max(0,Number(room?.openAtMs||0)-Date.now());
+    // "active" includes the locked reading window. The shared `room.open`
+    // flag is the only thing that can enable the BUZZ button.
+    const active=playerGameState?.phase==='question'&&same&&room&&!room?.closed&&(room?.armed||room?.open);
     const myEntry=room?.queue?.find(x=>x.id===me.id);
     const eliminated=(room?.eliminatedIds||[]).includes(me.id);
     const current=buzzerActiveEntry(room);
@@ -2326,8 +2389,18 @@
     else if(active&&myEntry){
       if(current?.id===me.id){status="YOU'RE UP!";sub='Answer now.';label='BUZZED!';klass='first';}
       else {status=`YOU'RE #${myEntry.order} IN LINE`;sub='Wait for the Host.';label='IN QUEUE';klass='queued';}
-    }else if(active&&remaining>0){status='READ THE QUESTION';sub=`Buzzer opens in ${(remaining/1000).toFixed(1)} seconds`;label='GET READY';klass='locked';}
-    else if(active){status='GO!';sub='Tap once.';label='BUZZ!';klass='live';disabled=false;}
+    }else if(active&&!room?.open){
+      status='READ THE QUESTION';
+      sub='WAIT FOR GO — Firebase will release everyone together.';
+      label='GET READY';
+      klass='locked';
+    }else if(active&&room?.open){
+      status='GO!';
+      sub='BUZZERS OPEN';
+      label='BUZZ!';
+      klass='live';
+      disabled=false;
+    }
     else if(playerGameState?.phase==='final'){status='GAME OVER';sub='Nice work.';}
 
     return `<div class="player-shell"><div class="player-topbar"><div>GAME <b>${esc(REQUESTED_CODE)}</b></div><button data-action="change-player">CHANGE PLAYER</button></div>
@@ -2344,7 +2417,6 @@
     if(!REQUESTED_CODE){renderPlayer();return;}
     cloud.subscribeGame(REQUESTED_CODE,s=>{playerGameState=s;renderPlayer();});
     cloud.subscribeBuzzer(REQUESTED_CODE,r=>{playerBuzzerRoom=r;renderPlayer();});
-    playerTickHandle=setInterval(()=>{if(playerBuzzerRoom&&Date.now()<Number(playerBuzzerRoom.openAtMs||0)+1000)renderPlayer();},200);
     renderPlayer();
   }
 
@@ -2357,7 +2429,7 @@
     catch(err){
       const msg=String(err?.message||err);
       console.warn('Buzz rejected',err);
-      if(!/wait until|closed|out for/i.test(msg)) alert(msg);
+      if(!/closed|out for/i.test(msg)) alert(msg);
     }finally{playerBuzzBusy=false;renderPlayer();}
   }
 
