@@ -12,6 +12,7 @@
     calibrated: false,
     calibration: null,
     players: {},
+    roster: {},
     round: null,
     result: null,
     settling: false,
@@ -87,6 +88,25 @@
             <button class="a5-btn" id="calibrateHost" ${state.calibrating?'disabled':''}>
               ${state.calibrating?'CALIBRATING…':'CALIBRATE / RESYNC HOST'}
             </button>
+          </section>
+
+          <section class="a5-card roster-card">
+            <div class="a5-section-title">PLAYER NAMES</div>
+            <div class="a5-roster-add">
+              <input id="rosterNameInput" maxlength="24" placeholder="Enter player name">
+              <button class="a5-btn" id="addRosterName">ADD NAME</button>
+            </div>
+            <div class="a5-roster-list">
+              ${Object.entries(state.roster||{}).length
+                ? Object.entries(state.roster||{}).map(([id,r])=>`
+                    <div class="a5-roster-row">
+                      <b>${esc(r.name||'Player')}</b>
+                      <span>${r.claimedBy ? 'SELECTED' : 'AVAILABLE'}</span>
+                      <button class="a5-remove-name" data-remove-roster="${esc(id)}">REMOVE</button>
+                    </div>`).join('')
+                : `<div class="a5-empty">Add the names here first. Phones will choose from this list.</div>`
+              }
+            </div>
           </section>
 
           <section class="a5-card players-card">
@@ -182,6 +202,53 @@
 
     document.getElementById('calibrateHost')?.addEventListener('click', calibrateHost);
     document.getElementById('startRound')?.addEventListener('click', startRound);
+
+    document.getElementById('addRosterName')?.addEventListener('click', addRosterName);
+    document.getElementById('rosterNameInput')?.addEventListener('keydown', e => {
+      if(e.key === 'Enter') addRosterName();
+    });
+    document.querySelectorAll('[data-remove-roster]').forEach(btn => {
+      btn.addEventListener('click', () => removeRosterName(btn.dataset.removeRoster));
+    });
+  }
+
+  async function addRosterName() {
+    const input = document.getElementById('rosterNameInput');
+    const name = (input?.value || '').trim();
+    if (!name) return;
+
+    const duplicate = Object.values(state.roster||{}).some(
+      r => String(r.name||'').toLowerCase() === name.toLowerCase()
+    );
+    if (duplicate) {
+      state.error = 'That player name is already on the list.';
+      render();
+      return;
+    }
+
+    state.error = '';
+    try {
+      await db.ref(`roster/${IKT_BUZZER.GAME_CODE}`).push({
+        name,
+        claimedBy: '',
+        claimedAt: null,
+        createdAt: firebase.database.ServerValue.TIMESTAMP
+      });
+      if (input) input.value = '';
+    } catch (err) {
+      state.error = err.message || String(err);
+      render();
+    }
+  }
+
+  async function removeRosterName(rosterId) {
+    if (!rosterId) return;
+    try {
+      await db.ref(`roster/${IKT_BUZZER.GAME_CODE}/${rosterId}`).remove();
+    } catch (err) {
+      state.error = err.message || String(err);
+      render();
+    }
   }
 
   async function calibrateHost() {
@@ -249,6 +316,11 @@
 
   db.ref(`players/${IKT_BUZZER.GAME_CODE}`).on('value', snap => {
     state.players = snap.val() || {};
+    render();
+  });
+
+  db.ref(`roster/${IKT_BUZZER.GAME_CODE}`).on('value', snap => {
+    state.roster = snap.val() || {};
     render();
   });
 

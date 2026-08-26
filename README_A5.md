@@ -61,3 +61,15 @@ Firebase Console -> Realtime Database -> Rules
 
 The existing files `app.js`, `questions.js`, `styles.css`, `firestore.rules`, etc.
 are retained in this package but the A5 test pages do not load `app.js`.
+
+
+## A5.1 — Host-entered player roster
+
+- Host now enters the player names once.
+- Phones no longer type their own names.
+- Every phone sees the same Host-created name list.
+- A phone selects its name and that roster entry becomes claimed/in use.
+- Claimed names are disabled on the other phones.
+- CHANGE NAME releases the claim.
+- `onDisconnect()` also releases the claim if a phone/browser disconnects.
+- Timing/fairness engine is unchanged from A5.

@@ -12,7 +12,9 @@
 
   const state = {
     playerId: localStorage.getItem(KEY_ID) || '',
+    rosterId: localStorage.getItem('ikt-a5-roster-id') || '',
     name: localStorage.getItem(KEY_NAME) || '',
+    roster: {},
     calibration: null,
     calibrating: false,
     ready: false,
@@ -41,6 +43,23 @@
     return 'p' + Math.random().toString(36).slice(2) + Date.now().toString(36);
   }
 
+  async function reclaimSavedRosterSelection() {
+    if (!state.rosterId || !state.playerId || !state.name) return;
+    const ref = db.ref(`roster/${IKT_BUZZER.GAME_CODE}/${state.rosterId}`);
+    try {
+      await ref.transaction(current => {
+        if (!current) return;
+        if (current.claimedBy && current.claimedBy !== state.playerId) return;
+        return { ...current, claimedBy: state.playerId };
+      });
+
+      ref.child('claimedBy').onDisconnect().set('');
+      ref.child('claimedAt').onDisconnect().remove();
+    } catch (err) {
+      console.warn('Could not reclaim saved roster selection', err);
+    }
+  }
+
   async function registerPlayer(extra={}) {
     if (!state.playerId || !state.name) return;
     await db.ref(`players/${IKT_BUZZER.GAME_CODE}/${state.playerId}`).update({
@@ -55,15 +74,26 @@
 
   function render() {
     if (!state.name) {
+      const rosterEntries = Object.entries(state.roster||{});
       app.innerHTML = `
         <div class="a5-player-shell">
           <div class="a5-player-card join">
             <img src="assets/compact_logo.png" class="a5-player-logo" alt="I KNOW THAT!">
             <div class="a5-kicker">PLAYER BUZZER · CODE BUZZ</div>
-            <h1>YOUR NAME</h1>
-            <input id="nameInput" maxlength="24" autocomplete="name" placeholder="Enter your name">
-            <button class="a5-btn start" id="joinBtn">JOIN BUZZER</button>
-            <p class="a5-note">Keep this page open and keep your phone awake while playing.</p>
+            <h1>CHOOSE YOUR NAME</h1>
+            <div class="a5-name-choice-list">
+              ${rosterEntries.length
+                ? rosterEntries.map(([id,r])=>`
+                    <button class="a5-name-choice ${r.claimedBy ? 'claimed' : ''}"
+                      data-roster-id="${esc(id)}"
+                      ${r.claimedBy ? 'disabled' : ''}>
+                      <b>${esc(r.name||'Player')}</b>
+                      <span>${r.claimedBy ? 'IN USE' : 'SELECT'}</span>
+                    </button>`).join('')
+                : `<div class="a5-empty">Waiting for the Host to add player names…</div>`
+              }
+            </div>
+            <p class="a5-note">Choose your name once. Keep this page open and keep your phone awake while playing.</p>
           </div>
         </div>`;
       bindJoin();
@@ -144,17 +174,51 @@
   }
 
   function bindJoin() {
-    document.getElementById('joinBtn')?.addEventListener('click', async () => {
-      const name = (document.getElementById('nameInput')?.value || '').trim();
-      if (!name) return;
+    document.querySelectorAll('[data-roster-id]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const rosterId = btn.dataset.rosterId;
+        const rosterItem = state.roster?.[rosterId];
+        if (!rosterId || !rosterItem || rosterItem.claimedBy) return;
 
-      state.playerId = state.playerId || makeId();
-      state.name = name;
-      localStorage.setItem(KEY_ID, state.playerId);
-      localStorage.setItem(KEY_NAME, state.name);
+        state.playerId = state.playerId || makeId();
 
-      render();
-      await resync();
+        try {
+          const ref = db.ref(`roster/${IKT_BUZZER.GAME_CODE}/${rosterId}`);
+          const result = await ref.transaction(current => {
+            if (!current || current.claimedBy) return;
+            return {
+              ...current,
+              claimedBy: state.playerId,
+              claimedAt: firebase.database.ServerValue.TIMESTAMP
+            };
+          });
+
+          if (!result.committed) {
+            state.error = 'Someone else selected that name first. Choose another.';
+            render();
+            return;
+          }
+
+          state.rosterId = rosterId;
+          state.name = rosterItem.name;
+
+          localStorage.setItem(KEY_ID, state.playerId);
+          localStorage.setItem('ikt-a5-roster-id', state.rosterId);
+          localStorage.setItem(KEY_NAME, state.name);
+
+          // Release the name automatically if the browser disconnects.
+          db.ref(`roster/${IKT_BUZZER.GAME_CODE}/${rosterId}/claimedBy`)
+            .onDisconnect().set('');
+          db.ref(`roster/${IKT_BUZZER.GAME_CODE}/${rosterId}/claimedAt`)
+            .onDisconnect().remove();
+
+          render();
+          await resync();
+        } catch (err) {
+          state.error = err.message || String(err);
+          render();
+        }
+      });
     });
   }
 
@@ -162,8 +226,22 @@
     document.getElementById('resyncBtn')?.addEventListener('click', resync);
     document.getElementById('changeNameBtn')?.addEventListener('click', async () => {
       try { await db.ref(`players/${IKT_BUZZER.GAME_CODE}/${state.playerId}`).remove(); } catch {}
+
+      if (state.rosterId) {
+        try {
+          const ref = db.ref(`roster/${IKT_BUZZER.GAME_CODE}/${state.rosterId}`);
+          await ref.transaction(current => {
+            if (!current) return current;
+            if (current.claimedBy && current.claimedBy !== state.playerId) return;
+            return { ...current, claimedBy:'', claimedAt:null };
+          });
+        } catch {}
+      }
+
       localStorage.removeItem(KEY_NAME);
+      localStorage.removeItem('ikt-a5-roster-id');
       state.name = '';
+      state.rosterId = '';
       state.ready = false;
       render();
     });
@@ -268,6 +346,25 @@
     state.submitted = false;
     state.error = evt.detail?.message || String(evt.detail || 'Buzz failed.');
     render();
+  });
+
+  db.ref(`roster/${IKT_BUZZER.GAME_CODE}`).on('value', snap => {
+    state.roster = snap.val() || {};
+
+    // If this device remembered a roster selection, verify it still exists.
+    if (state.rosterId && state.name) {
+      const item = state.roster[state.rosterId];
+      if (!item) {
+        localStorage.removeItem(KEY_NAME);
+        localStorage.removeItem('ikt-a5-roster-id');
+        state.name = '';
+        state.rosterId = '';
+        state.ready = false;
+      }
+    }
+
+    render();
+    reclaimSavedRosterSelection();
   });
 
   db.ref(`sessions/${IKT_BUZZER.GAME_CODE}`).on('value', snap => {
