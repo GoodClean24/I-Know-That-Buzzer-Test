@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const BUILD = 'BUZZER A1';
+  const BUILD = 'BUZZER A2';
   const Q = window.IKT_QUESTIONS;
   const FIREBASE_CONFIG = window.IKT_FIREBASE_CONFIG || {};
   const params = new URLSearchParams(location.search);
@@ -384,6 +384,14 @@
     state.phase='instructions';
     await sync();
   }
+
+  async function startBuzzerTest(){
+    // Prepare Question 1 and write the full question/player state first,
+    // then immediately enter Question mode. No TV connection is required.
+    await startInstructions();
+    await startGame();
+  }
+
   let startingGame=false;
   async function startGame(){
     if(startingGame) return;
@@ -424,7 +432,7 @@
       console.error('QUESTION PHASE WRITE FAILED',err);
       lastSyncStatus='SYNC ERROR';
       lastSyncError=err.message || String(err);
-      alert(`TV sync problem: ${lastSyncError}`);
+      alert(`Buzzer sync problem: ${lastSyncError}`);
     }finally{
       startingGame=false;
       renderHost();
@@ -1027,7 +1035,7 @@
         <div class="add-row"><input id="playerInput" maxlength="18" placeholder="Enter player name"><button class="teal-btn" id="addPlayer">+ ADD PLAYER</button></div>
         <div class="player-grid">${state.players.map((p,i)=>`<div class="player-chip"><span class="player-num">${i+1}</span><span class="player-name">${esc(p.name)}</span><button class="xbtn" data-remove-player="${p.id}">×</button></div>`).join('')}</div>
       </div>
-      <div class="setup-footer"><span class="small-muted">Only these names will appear on the TV.</span><button class="primary" id="continueSetup" ${state.players.length<2?'disabled':''}>CONTINUE TO TV →</button></div>
+      <div class="setup-footer"><span class="small-muted">These names will appear on the player buzzer page.</span><button class="primary" id="continueSetup" ${state.players.length<2?'disabled':''}>CONTINUE TO BUZZER TEST →</button></div>
     </section></div>`;
   }
 
@@ -1040,7 +1048,7 @@
     return `<div class="setup-wrap"><section class="setup-card">
       <div class="setup-head"><div><h1>BUILD THE TEAMS</h1><p>Assign everyone to Next Gen or Old School.</p></div><div class="setup-count">${state.teams.nextgen.members.length+state.teams.oldschool.members.length} PLAYERS</div></div>
       <div class="setup-body team-setup">${team('nextgen')}<div class="vs">VS</div>${team('oldschool','old')}</div>
-      <div class="setup-footer"><span class="small-muted">The TV scores the teams, not individual players.</span><button class="primary" id="continueSetup" ${(!state.teams.nextgen.members.length||!state.teams.oldschool.members.length)?'disabled':''}>CONTINUE TO TV →</button></div>
+      <div class="setup-footer"><span class="small-muted">Team buzzer testing comes after the individual buzzer loop.</span><button class="primary" id="continueSetup" ${(!state.teams.nextgen.members.length||!state.teams.oldschool.members.length)?'disabled':''}>CONTINUE TO BUZZER TEST →</button></div>
     </section></div>`;
   }
 
@@ -1052,23 +1060,72 @@
     const base=location.href.split('?')[0].split('#')[0];
     return `${base}?view=player&code=${state.code}`;
   }
+  function playerLandingUrl(){
+    const base=location.href.split('?')[0].split('#')[0];
+    return `${base}?view=player`;
+  }
+
+  async function copyTextSafe(text,button){
+    let ok=false;
+    try{
+      if(navigator.clipboard?.writeText){
+        await navigator.clipboard.writeText(text);
+        ok=true;
+      }
+    }catch(e){}
+    if(!ok){
+      try{
+        const ta=document.createElement('textarea');
+        ta.value=text;
+        ta.style.position='fixed';
+        ta.style.opacity='0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ok=document.execCommand('copy');
+        ta.remove();
+      }catch(e){}
+    }
+    if(button){
+      const old=button.textContent;
+      button.textContent=ok?'COPIED!':'SELECT LINK BELOW';
+      setTimeout(()=>button.textContent=old,1400);
+    }
+    return ok;
+  }
 
   function connectHtml(){
-    const tvOn = state.displayLastSeenMs && (Date.now()-state.displayLastSeenMs)<25000;
-    const ready = cloud.enabled ? tvOn : true;
-    return `<div class="setup-wrap"><section class="connect-card">
-      <div class="connect-head"><h1>CONNECT THE TV</h1><p>${cloud.enabled?'Open the TV display URL on the second device.':'Use the built-in TV Preview for this first functional test.'}</p></div>
-      <div class="connect-grid">
-        <div class="code-pane"><div><div class="game-code-label">GAME CODE</div><div class="game-code">${state.code}</div><div class="display-url">${esc(displayUrl())}</div><div class="connect-copy-row"><button class="secondary" id="copyUrl">COPY TV LINK</button><button class="secondary" id="copyPlayerUrl">COPY PLAYER BUZZER LINK</button></div><div class="buzzer-link-note">Players open the buzzer link, choose their name, and keep it open.</div></div></div>
-        <div class="status-pane">
-          <div>
-            <div class="status-circle ${tvOn?'on':''}">${tvOn?'✓':'•••'}</div>
-            <h2>${tvOn?'TV CONNECTED':cloud.enabled?'WAITING FOR TV':'DEMO TV READY'}</h2>
-            <p>${tvOn?'The display is ready.':cloud.enabled?'Keep this screen open while the TV joins.':'Open TV Preview and we can test the entire game immediately.'}</p>
+    const landing=playerLandingUrl();
+    return `<div class="setup-wrap"><section class="connect-card buzzer-test-card">
+      <div class="connect-head">
+        <h1>BUZZER TEST SETUP</h1>
+        <p>TV is bypassed in this build. We are testing only the phones, buzz order, and Host controls.</p>
+      </div>
+
+      <div class="buzzer-test-grid">
+        <div class="buzzer-code-panel">
+          <div class="game-code-label">GAME CODE</div>
+          <div class="game-code">${state.code}</div>
+          <div class="buzzer-step-label">ON EACH PLAYER PHONE</div>
+          <div class="buzzer-step">1. Open the Player Buzzer Page</div>
+          <div class="player-url-box" id="playerLandingText">${esc(landing)}</div>
+          <div class="buzzer-step">2. Enter game code <b>${state.code}</b></div>
+          <div class="buzzer-step">3. Choose your name</div>
+
+          <div class="connect-copy-row buzzer-copy-row">
+            <button class="secondary" id="openPlayerBuzzer">OPEN PLAYER BUZZER</button>
+            <button class="secondary" id="copyPlayerLanding">COPY PLAYER PAGE</button>
           </div>
+          <div class="buzzer-link-note">If Copy does nothing, click the URL above and copy it manually. The same Player Buzzer Page works for every test game.</div>
+        </div>
+
+        <div class="buzzer-test-ready">
+          <div class="status-circle on">✓</div>
+          <h2>NO TV REQUIRED</h2>
+          <p>Once the phones have joined and selected their names, start the buzzer test.</p>
+          <button class="primary buzzer-start-btn" id="startBuzzerTest">START BUZZER TEST →</button>
         </div>
       </div>
-      <div class="connect-actions"><div class="demo-note">${cloud.enabled?'Firestore session is live.':'Cross-device sync turns on as soon as firebase-config.js is filled.'}</div><div style="display:flex;gap:8px"><button class="secondary" id="openPreviewConnect">OPEN TV PREVIEW</button><button class="primary" id="showInstructions" ${ready?'':'disabled'}>SHOW INSTRUCTIONS →</button></div></div>
     </section></div>`;
   }
 
@@ -1723,10 +1780,16 @@
     document.querySelectorAll('[data-add-team]').forEach(b=>b.addEventListener('click',()=>addTeamMember(b.dataset.addTeam)));
     document.querySelectorAll('[data-remove-team]').forEach(b=>b.addEventListener('click',async()=>{state.teams[b.dataset.removeTeam].members.splice(Number(b.dataset.index),1);await sync();}));
     document.getElementById('continueSetup')?.addEventListener('click',async()=>{snapshotForUndo();state.phase='connect';await sync();watchHostConnection();});
-    document.getElementById('copyUrl')?.addEventListener('click',()=>navigator.clipboard?.writeText(displayUrl()));
-    document.getElementById('copyPlayerUrl')?.addEventListener('click',()=>navigator.clipboard?.writeText(playerUrl()));
-    document.getElementById('openPreviewConnect')?.addEventListener('click',openTVPreview);
-    document.getElementById('showInstructions')?.addEventListener('click',startInstructions);
+    document.getElementById('openPlayerBuzzer')?.addEventListener('click',()=>window.open(playerLandingUrl(),'_blank','noopener'));
+    document.getElementById('copyPlayerLanding')?.addEventListener('click',e=>copyTextSafe(playerLandingUrl(),e.currentTarget));
+    document.getElementById('playerLandingText')?.addEventListener('click',()=>{
+      const range=document.createRange();
+      range.selectNodeContents(document.getElementById('playerLandingText'));
+      const sel=window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    });
+    document.getElementById('startBuzzerTest')?.addEventListener('click',startBuzzerTest);
     document.getElementById('previewInstructions')?.addEventListener('click',openTVPreview);
 
     document.getElementById('hint1')?.addEventListener('click',()=>useHint(1));
@@ -2231,7 +2294,7 @@
   function playerJoinHtml(){
     if(!REQUESTED_CODE){
       return `<div class="player-shell"><div class="player-join-card"><img src="assets/compact_logo.png" class="player-logo">
-        <div class="player-kicker">PLAYER BUZZER</div><h1>ENTER GAME CODE</h1>
+        <div class="player-kicker">PLAYER BUZZER</div><h1>ENTER GAME CODE</h1><p>Use the 4-character code shown on the Host screen.</p>
         <div class="player-code-entry"><input id="playerCodeInput" maxlength="4" placeholder="ABCD"><button data-action="join-code">JOIN</button></div>
       </div></div>`;
     }

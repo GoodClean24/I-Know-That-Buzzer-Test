@@ -1104,3 +1104,25 @@ button:disabled{opacity:.35;cursor:not-allowed}
 .giant-buzzer{width:min(78vw,330px);height:min(78vw,330px);max-height:330px;margin-top:18px;border-radius:50%;border:12px solid #f3ead7;background:#e56225;color:#fff;font-size:54px;font-weight:1000;box-shadow:0 16px 0 #8e3011,0 25px 65px rgba(229,98,37,.42);touch-action:manipulation}.giant-buzzer.live:active{transform:translateY(9px);box-shadow:0 7px 0 #8e3011}.giant-buzzer.locked,.giant-buzzer.waiting{background:#26343b;color:#7e8b91;box-shadow:0 12px 0 #111a1f}.giant-buzzer.queued{background:#cf8d25;box-shadow:0 12px 0 #744b0d;font-size:38px}.giant-buzzer.first{background:#2d9a9c;box-shadow:0 12px 0 #155c5d;font-size:42px}.giant-buzzer.out{background:#772d2d;box-shadow:0 12px 0 #401515;font-size:44px}
 .player-footnote{margin-top:25px;color:#73828a;font-size:12px;font-weight:800;max-width:320px}
 @media(max-width:1150px){.tv-main-grid.with-buzz{grid-template-columns:145px minmax(0,1fr) 290px}}@media(max-width:700px){.player-name-grid{grid-template-columns:1fr}.giant-buzzer{font-size:48px}}
+
+
+/* BUZZER A2 — no-TV setup */
+.buzzer-test-card{max-width:1050px}
+.buzzer-test-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(280px,.8fr);gap:24px;padding:22px}
+.buzzer-code-panel,.buzzer-test-ready{
+  border:1px solid rgba(216,201,167,.34);border-radius:20px;background:rgba(6,17,24,.72);padding:24px
+}
+.buzzer-code-panel .game-code{text-align:left;margin:4px 0 20px}
+.buzzer-step-label{margin-top:6px;color:var(--orange);font-size:12px;font-weight:1000;letter-spacing:.12em}
+.buzzer-step{margin-top:12px;color:var(--cream);font-weight:900;font-size:16px}
+.player-url-box{
+  margin-top:10px;padding:13px 14px;border-radius:12px;background:#10232d;border:1px solid rgba(45,154,156,.55);
+  color:#bde6e4;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;line-height:1.35;
+  overflow-wrap:anywhere;cursor:text;user-select:text;-webkit-user-select:text
+}
+.buzzer-copy-row{margin-top:16px}
+.buzzer-test-ready{text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.buzzer-test-ready h2{margin:12px 0 4px;color:var(--cream);font-size:28px}
+.buzzer-test-ready p{color:#9ba8af;line-height:1.45;font-weight:700;max-width:300px}
+.buzzer-start-btn{margin-top:18px;width:100%;font-size:18px!important;padding:16px!important}
+@media(max-width:800px){.buzzer-test-grid{grid-template-columns:1fr}.buzzer-code-panel .game-code{text-align:center}}

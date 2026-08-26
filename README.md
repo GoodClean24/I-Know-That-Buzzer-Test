@@ -436,3 +436,20 @@ A1 proves the individual-game buzzer loop:
 
 Firestore adds `iktBuzzerRooms/{GAME_CODE}`. Deploy the included rules if your
 current Firebase rules do not already allow that collection.
+
+
+# BUZZER A2 — NO-TV TEST FLOW
+
+A2 bypasses the TV completely while the buzzer is being developed.
+
+Flow:
+1. Host starts Next Gen or Old School.
+2. Add players.
+3. Continue to Buzzer Test.
+4. Each phone opens the permanent Player Buzzer Page (`?view=player`).
+5. Each phone enters the 4-character game code and chooses a name.
+6. Host presses START BUZZER TEST.
+7. Question 1 opens on the Host and the phone buzzers use the 5-second reading lock.
+
+The Player Buzzer Page URL is shown as selectable text, so testing no longer
+depends on browser clipboard permissions.
