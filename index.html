@@ -3,27 +3,18 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>I KNOW THAT!</title>
-  <link rel="stylesheet" href="styles.css?v=buzzer-a4">
+  <title>I KNOW THAT! — Buzzer A5 Host</title>
+  <link rel="stylesheet" href="buzzer-a5.css?v=a5">
 </head>
 <body>
-  <div id="app"></div>
+  <div id="hostApp"></div>
 
-  <!-- Firebase configuration is embedded here so GitHub Pages cannot serve
-       an older cached blank firebase-config.js. -->
   <script>
-    window.IKT_FIREBASE_CONFIG = {
-      apiKey: "AIzaSyD7pEZH2NrJ0RcsRmB6r5tKDl-MQSVIdIs",
-      authDomain: "i-know-that-family-game.firebaseapp.com",
-      projectId: "i-know-that-family-game",
-      storageBucket: "i-know-that-family-game.firebasestorage.app",
-      messagingSenderId: "179460904094",
-      appId: "1:179460904094:web:32003660ee7717a75c978f"
-    };
+    window.IKT_FIREBASE_CONFIG = {"apiKey": "AIzaSyD7pEZH2NrJ0RcsRmB6r5tKDl-MQSVIdIs", "authDomain": "i-know-that-family-game.firebaseapp.com", "projectId": "i-know-that-family-game", "storageBucket": "i-know-that-family-game.firebasestorage.app", "messagingSenderId": "179460904094", "appId": "1:179460904094:web:32003660ee7717a75c978f", "databaseURL": "https://i-know-that-family-game-default-rtdb.firebaseio.com"};
   </script>
   <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
-  <script src="questions.js?v=buzzer-a4"></script>
-  <script src="app.js?v=buzzer-a4"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+  <script src="buzzer-timing.js?v=a5"></script>
+  <script src="buzzer-host.js?v=a5"></script>
 </body>
 </html>
