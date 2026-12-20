@@ -35,6 +35,18 @@
         ".read": true,
         ".write": true
       }
+    },
+    "raceLogs": {
+      "$gameCode": {
+        ".read": true,
+        ".write": true
+      }
+    },
+    "calibrationLab": {
+      "$gameCode": {
+        ".read": true,
+        ".write": true
+      }
     }
   }
 }
