@@ -1,0 +1,52 @@
+{
+  "rules": {
+    "calibration": {
+      "$gameCode": {
+        ".read": true,
+        ".write": true
+      }
+    },
+    "sessions": {
+      "$gameCode": {
+        ".read": true,
+        ".write": true
+      }
+    },
+    "rounds": {
+      "$gameCode": {
+        ".read": true,
+        ".write": true
+      }
+    },
+    "buzzes": {
+      "$gameCode": {
+        ".read": true,
+        ".write": true
+      }
+    },
+    "players": {
+      "$gameCode": {
+        ".read": true,
+        ".write": true
+      }
+    },
+    "roster": {
+      "$gameCode": {
+        ".read": true,
+        ".write": true
+      }
+    },
+    "raceLogs": {
+      "$gameCode": {
+        ".read": true,
+        ".write": true
+      }
+    },
+    "calibrationLab": {
+      "$gameCode": {
+        ".read": true,
+        ".write": true
+      }
+    }
+  }
+}
