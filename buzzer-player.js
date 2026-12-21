@@ -42,6 +42,9 @@
   let cancelOpenTimer = null;
   let cancelRoundWatch = null;
   let boundBuzzer = null;
+  let playerUI = null; // Persistent DOM for the entire selected-name session.
+  let goFlipServerMs = null;
+  let goPaintServerMs = null;
   let currentRoundId = null;
   let roundPreparationToken = 0;
   let cooldownTimer = null;
@@ -142,6 +145,7 @@
 
   function clearSavedName(message) {
     state.error = message;
+    playerUI = null;
     state.name = ''; state.rosterId = ''; state.ready = false;
     state.activeEligible = false;
     localStorage.removeItem(KEY_NAME);
@@ -252,8 +256,141 @@
     });
   }
 
+  function setText(node, text) {
+    if (node && node.textContent !== String(text)) node.textContent = String(text);
+  }
+
+  function buildPlayerUI() {
+    // The selected-player display is created only once, never during a round.
+    // No logo or network-loaded media on this screen.
+    app.innerHTML = `
+      <div class="a5-player-shell">
+        <div class="a5-player-top">
+          <div><span>PLAYER</span><b id="playerDisplayName"></b></div>
+          <div><span>CODE</span><b>BUZZ</b></div>
+        </div>
+        <main class="a5-player-main">
+          <div class="phone-status" id="playerStatus"></div>
+          <div class="phone-sub" id="playerSub"></div>
+          <button id="buzzerBtn" class="a5-giant-buzzer waiting" disabled>WAITING</button>
+          <div class="a5-player-metrics">
+            <span>Timing</span><b id="playerTiming"></b>
+          </div>
+          <div class="a5-row">
+            <button class="a5-btn secondary" id="resyncBtn">RESYNC</button>
+            <button class="a5-btn ghost" id="changeNameBtn">CHANGE NAME</button>
+          </div>
+          <div class="a5-row">
+            <button class="a5-btn secondary" id="calibrationLabBtn">CALIBRATION LAB · 20 RUNS</button>
+          </div>
+          <div class="a5-lab-result" id="playerLabResult" hidden>
+            <b id="playerLabHeadline"></b><span id="playerLabDetails"></span>
+          </div>
+          <div class="a5-error" id="playerError" hidden></div>
+        </main>
+      </div>`;
+    playerUI = {
+      name: app.querySelector('#playerDisplayName'),
+      status: app.querySelector('#playerStatus'),
+      sub: app.querySelector('#playerSub'),
+      buzzer: app.querySelector('#buzzerBtn'),
+      timing: app.querySelector('#playerTiming'),
+      resync: app.querySelector('#resyncBtn'),
+      lab: app.querySelector('#calibrationLabBtn'),
+      labBox: app.querySelector('#playerLabResult'),
+      labHeadline: app.querySelector('#playerLabHeadline'),
+      labDetails: app.querySelector('#playerLabDetails'),
+      error: app.querySelector('#playerError')
+    };
+    bindPlayerControls(); // Includes exactly one pointerdown binding.
+  }
+
+  // A lost anchor during the countdown must never leave the phone visually live.
+  function sitOutAfterVisualClockError(roundId, token, err) {
+    if (token !== roundPreparationToken || currentRoundId !== roundId) return;
+    console.warn('[buzzer] GO clock unavailable; sitting out this round', err);
+    if (cancelOpenTimer) { cancelOpenTimer(); cancelOpenTimer = null; }
+    state.sittingOut = true;
+    state.activeEligible = false;
+    state.buzzerOpen = false;
+    state.buttonOpenedAtServerMs = null;
+    render();
+  }
+
+  function flipToGo(roundId, token) {
+    if (!playerUI || token !== roundPreparationToken || currentRoundId !== roundId) return;
+    if (!state.activeEligible || state.paused || state.sittingOut || state.submitted) return;
+    try {
+      goFlipServerMs = IKT_BUZZER.estimatedServerNow();
+    } catch (err) {
+      sitOutAfterVisualClockError(roundId, token, err);
+      return;
+    }
+    state.buttonOpenedAtServerMs = goFlipServerMs;
+    state.buzzerOpen = true;
+    // Critical path: update the existing button first; no screen rebuild.
+    const button = playerUI.buzzer;
+    button.className = 'a5-giant-buzzer live';
+    button.textContent = 'BUZZ!';
+    button.disabled = false;
+    setText(playerUI.status, 'GO!');
+    setText(playerUI.sub, 'Tap now.');
+    requestAnimationFrame(() => {
+      if (token !== roundPreparationToken || currentRoundId !== roundId) return;
+      try {
+        // Next frame callback is an estimate, not guaranteed physical paint time.
+        goPaintServerMs = IKT_BUZZER.estimatedServerNow();
+      } catch (err) {
+        sitOutAfterVisualClockError(roundId, token, err);
+        return;
+      }
+      console.info('[buzzer] GO visual diagnostic', {
+        roundId, goFlipServerMs, goPaintServerMs,
+        estimateOnly: true
+      });
+    });
+  }
+
+  // A5.9.2 player-only opening scheduler: sleep until ~500ms before GO, then
+  // use animation frames for the final approach. Never alters the shared clock.
+  function scheduleVisualOpen(targetServerMs, roundId, token) {
+    let timeout = null, frame = null, cancelled = false;
+    const cancel = () => {
+      cancelled = true;
+      if (timeout !== null) clearTimeout(timeout);
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
+    const onClockError = err => {
+      cancel();
+      sitOutAfterVisualClockError(roundId, token, err);
+    };
+    const tick = () => {
+      frame = null;
+      if (cancelled || token !== roundPreparationToken || currentRoundId !== roundId) return;
+      if (!state.activeEligible || state.paused || state.sittingOut) return;
+      let now;
+      try { now = IKT_BUZZER.estimatedServerNow(); }
+      catch (err) { onClockError(err); return; }
+      if (now >= targetServerMs) {
+        flipToGo(roundId, token);
+        return;
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    const warmUp = () => {
+      timeout = null;
+      if (!cancelled) frame = requestAnimationFrame(tick);
+    };
+    let wait;
+    try { wait = Math.max(0, targetServerMs - IKT_BUZZER.estimatedServerNow() - 500); }
+    catch (err) { onClockError(err); return cancel; }
+    timeout = setTimeout(warmUp, wait);
+    return cancel;
+  }
+
   function render() {
     if (!state.name) {
+      playerUI = null;
       const rosterEntries = Object.entries(state.roster||{});
       app.innerHTML = `
         <div class="a5-player-shell">
@@ -279,6 +416,7 @@
       bindJoin();
       return;
     }
+    if (!playerUI || !app.contains(playerUI.buzzer)) buildPlayerUI();
 
     let status = 'WAITING FOR HOST';
     let sub = 'Keep this screen open.';
@@ -329,49 +467,24 @@
       disabled = false;
     }
 
-    app.innerHTML = `
-      <div class="a5-player-shell">
-        <div class="a5-player-top">
-          <div><span>PLAYER</span><b>${esc(state.name)}</b></div>
-          <div><span>CODE</span><b>BUZZ</b></div>
-        </div>
-
-        <main class="a5-player-main">
-          <img src="assets/compact_logo.png" class="a5-player-logo small" alt="I KNOW THAT!">
-          <div class="phone-status">${esc(status)}</div>
-          <div class="phone-sub">${esc(sub)}</div>
-
-          <button id="buzzerBtn" class="a5-giant-buzzer ${klass}" ${disabled?'disabled':''}>
-            ${esc(label)}
-          </button>
-
-          <div class="a5-player-metrics">
-            <span>Timing</span>
-            <b>${state.calibration ? `${state.calibration.bestRttMs.toFixed(1)} ms best RTT` : 'not synced'}</b>
-          </div>
-
-          <div class="a5-row">
-            <button class="a5-btn secondary" id="resyncBtn" ${(state.calibrating||state.labRunning)?'disabled':''}>RESYNC</button>
-            <button class="a5-btn ghost" id="changeNameBtn">CHANGE NAME</button>
-          </div>
-
-          <div class="a5-row">
-            <button class="a5-btn secondary" id="calibrationLabBtn" ${(state.calibrating||state.labRunning||state.round)?'disabled':''}>
-              ${state.labRunning ? `CALIBRATION LAB ${state.labProgress}/20` : 'CALIBRATION LAB · 20 RUNS'}
-            </button>
-          </div>
-          ${state.labResult ? `
-            <div class="a5-lab-result">
-              <b>OFFSET SPREAD ${state.labResult.offsetSpreadMs.toFixed(1)} ms</b>
-              <span>Std dev ${state.labResult.stdDevOffsetMs.toFixed(1)} ms · Avg best RTT ${state.labResult.avgBestRttMs.toFixed(1)} ms</span>
-            </div>` : ''}
-
-          ${state.error ? `<div class="a5-error">${esc(state.error)}</div>` : ''}
-        </main>
-      </div>
-    `;
-
-    bindPlayerControls();
+    setText(playerUI.name, state.name);
+    setText(playerUI.status, status);
+    setText(playerUI.sub, sub);
+    const buttonClass = 'a5-giant-buzzer ' + klass;
+    if (playerUI.buzzer.className !== buttonClass) playerUI.buzzer.className = buttonClass;
+    setText(playerUI.buzzer, label);
+    playerUI.buzzer.disabled = disabled;
+    setText(playerUI.timing, state.calibration ? `${state.calibration.bestRttMs.toFixed(1)} ms best RTT` : 'not synced');
+    playerUI.resync.disabled = state.calibrating || state.labRunning;
+    playerUI.lab.disabled = state.calibrating || state.labRunning || Boolean(state.round);
+    setText(playerUI.lab, state.labRunning ? `CALIBRATION LAB ${state.labProgress}/20` : 'CALIBRATION LAB · 20 RUNS');
+    playerUI.labBox.hidden = !state.labResult;
+    if (state.labResult) {
+      setText(playerUI.labHeadline, `OFFSET SPREAD ${state.labResult.offsetSpreadMs.toFixed(1)} ms`);
+      setText(playerUI.labDetails, `Std dev ${state.labResult.stdDevOffsetMs.toFixed(1)} ms · Avg best RTT ${state.labResult.avgBestRttMs.toFixed(1)} ms`);
+    }
+    playerUI.error.hidden = !state.error;
+    setText(playerUI.error, state.error || '');
   }
 
   function bindJoin() {
@@ -452,6 +565,7 @@
       localStorage.removeItem('ikt-a5-roster-id');
       state.name = '';
       state.rosterId = '';
+      playerUI = null;
       state.ready = false;
       render();
     });
@@ -633,6 +747,7 @@
     if (cooldownTimer) {clearTimeout(cooldownTimer);cooldownTimer=null;}
     state.buzzerOpen=false;state.submitted=false;state.submittedAt=null;
     state.buttonOpenedAtServerMs=null;
+    goFlipServerMs=null;goPaintServerMs=null;
     state.round={roundId:round.roundId,roundStartAt:round.roundStartAt,
       readingMs:round.readingMs,buzzerOpensAt:round.buzzerOpensAt};
     state.quiet=true;
@@ -669,12 +784,7 @@
     if (IKT_BUZZER.estimatedServerNow()>=round.buzzerOpensAt) {
       state.activeEligible=false;state.sittingOut=true;render();return;
     }
-    cancelOpenTimer=IKT_BUZZER.enableAt(round.buzzerOpensAt,()=>{
-      if (token!==roundPreparationToken || currentRoundId!==round.roundId) return;
-      if (!state.activeEligible || state.paused || state.sittingOut) return;
-      state.buttonOpenedAtServerMs=IKT_BUZZER.estimatedServerNow();
-      state.buzzerOpen=true;render();
-    });
+    cancelOpenTimer=scheduleVisualOpen(round.buzzerOpensAt,round.roundId,token);
     render();
   }
 
