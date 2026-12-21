@@ -144,3 +144,9 @@ button{touch-action:manipulation}
 .a5-override .a5-section-title{width:100%}
 .a5-override .a5-btn{font-size:12px}
 #startAnyway{width:100%;margin-top:9px}
+
+/* A5.9.3 — family mode: preserve diagnostic DOM for ?debug=1. */
+.a5-family-mode .a5-player-metrics,
+.a5-family-mode #resyncBtn,
+.a5-family-mode .a5-lab-row,
+.a5-family-mode #playerLabResult {display:none !important}

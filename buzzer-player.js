@@ -3,6 +3,8 @@
   'use strict';
 
   const app = document.getElementById('playerApp');
+  // Family mode hides diagnostics; ?debug=1 restores them for the Host.
+  document.body.classList.toggle('a5-family-mode', new URLSearchParams(location.search).get('debug') !== '1');
   const cfg = window.IKT_FIREBASE_CONFIG;
   if (!firebase.apps.length) firebase.initializeApp(cfg);
   const db = firebase.database();
@@ -43,6 +45,7 @@
   let cancelRoundWatch = null;
   let boundBuzzer = null;
   let playerUI = null; // Persistent DOM for the entire selected-name session.
+  let changeNameConfirmTimer = null;
   let goFlipServerMs = null;
   let goPaintServerMs = null;
   let currentRoundId = null;
@@ -208,7 +211,7 @@
         }
         // Free despite an abort: retry rather than silently leaving it AVAILABLE.
       }
-      state.error='COULD NOT RECLAIM NAME — TAP RESYNC OR RELOAD';render();
+      state.error='COULD NOT RECLAIM NAME — Reload this page';render();
       return false;
     }catch(err){ console.warn('[buzzer] roster reclaim failed',err); }
   }
@@ -280,7 +283,7 @@
             <button class="a5-btn secondary" id="resyncBtn">RESYNC</button>
             <button class="a5-btn ghost" id="changeNameBtn">CHANGE NAME</button>
           </div>
-          <div class="a5-row">
+          <div class="a5-row a5-lab-row">
             <button class="a5-btn secondary" id="calibrationLabBtn">CALIBRATION LAB · 20 RUNS</button>
           </div>
           <div class="a5-lab-result" id="playerLabResult" hidden>
@@ -437,7 +440,7 @@
       klass = 'paused';
       label = 'PAUSED';
     } else if (state.weakSync) {
-      status = 'WEAK SYNC'; sub = 'Recalibration needed before next round.';
+      status = 'WEAK SYNC'; sub = 'Reload this page to resync.';
       klass = 'locked'; label = 'WAITING';
     } else if (state.calibrating || state.needsResync) {
       status = 'SYNCING BUZZER';
@@ -542,7 +545,20 @@
       resync().catch(console.warn);
     });
     document.getElementById('calibrationLabBtn')?.addEventListener('click', runCalibrationLab);
-    document.getElementById('changeNameBtn')?.addEventListener('click', async () => {
+    document.getElementById('changeNameBtn')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      if (!changeNameConfirmTimer) {
+        setText(button, 'TAP AGAIN TO CONFIRM');
+        changeNameConfirmTimer = setTimeout(() => {
+          changeNameConfirmTimer = null;
+          setText(button, 'CHANGE NAME');
+        }, 4000);
+        return;
+      }
+      clearTimeout(changeNameConfirmTimer);
+      changeNameConfirmTimer = null;
+      button.disabled = true;
+      setText(button, 'CHANGING NAME…');
       try {
         await cancelRosterDisconnect(state.rosterId);
         await db.ref(`players/${IKT_BUZZER.GAME_CODE}/${state.playerId}`).onDisconnect().cancel();
